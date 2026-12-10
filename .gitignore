@@ -10,8 +10,7 @@ __pycache__/
 venv/
 
 # 内部文档，不进公开仓库
-项目交接文档.md
-项目规范-界面与接口.md
+docs/
 
 # 系统
 .DS_Store
