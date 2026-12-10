@@ -33,9 +33,15 @@ jobs:
           name: IconQuickEdit
           path: dist/*.exe
 
+      - name: 准备发布文件名
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: Copy-Item -LiteralPath 'dist/图标快速修改.exe' -Destination 'dist/IconFix.exe' -Force
+
       - name: 发 Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.exe
+          name: 图标快速修改 ${{ github.ref_name }}
+          files: dist/IconFix.exe
           generate_release_notes: true
