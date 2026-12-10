@@ -14,6 +14,10 @@
   <img src="https://img.shields.io/badge/license-MIT-4C4C4C?style=flat-square" alt="">
 </p>
 
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/下载-Windows%20exe-0067C0?style=for-the-badge" alt="下载"></a>
+</p>
+
 ---
 
 ## 它是干什么的
