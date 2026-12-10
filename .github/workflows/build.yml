@@ -38,10 +38,24 @@ jobs:
         shell: pwsh
         run: Copy-Item -LiteralPath 'dist/图标快速修改.exe' -Destination 'dist/IconFix.exe' -Force
 
+      - name: 删除同 tag 旧 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete "${{ github.ref_name }}" --yes --cleanup-tag=false 2>$null
+          exit 0
+
       - name: 发 Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           name: 图标快速修改 ${{ github.ref_name }}
+          body: |
+            双击 `IconFix.exe` 即可运行，首次会请求管理员权限，随后自动打开浏览器界面。
+
+            - 改的是资源管理器里的**显示名和图标**，文件夹真实路径不动
+            - 支持扫描文件夹内所有图标、批量套用到桌面快捷方式
+            - 免安装单文件，自带 Python 运行时
           files: dist/IconFix.exe
-          generate_release_notes: true
