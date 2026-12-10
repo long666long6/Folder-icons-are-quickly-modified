@@ -2,6 +2,12 @@
 """一键打包：python build.py [--no-clean]"""
 import os, sys, shutil, subprocess
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(ROOT, '图标快速修改.py')
 NAME = '图标快速修改'
