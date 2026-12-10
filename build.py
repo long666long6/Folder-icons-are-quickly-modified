@@ -11,13 +11,14 @@ for _s in (sys.stdout, sys.stderr):
 ROOT = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(ROOT, '图标快速修改.py')
 NAME = '图标快速修改'
+BIN = 'IconFix'
 
 
 def main():
     args = [
         sys.executable, '-m', 'PyInstaller',
         '--noconfirm', '--onefile', '--console',
-        '--name', NAME,
+        '--name', BIN,
         '--icon', os.path.join(ROOT, 'app.ico'),
         '--hidden-import', 'win32com.client',
         '--hidden-import', 'pythoncom',
@@ -42,7 +43,10 @@ def main():
     if r.returncode:
         return r.returncode
 
+    built = os.path.join(ROOT, 'dist', BIN + '.exe')
     exe = os.path.join(ROOT, 'dist', NAME + '.exe')
+    shutil.copy2(built, exe)
+    os.remove(built)
     size = os.path.getsize(exe) / 1024 / 1024
     print(f'\n>>> 产物 {exe}  {size:.1f} MB')
 
