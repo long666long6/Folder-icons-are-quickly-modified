@@ -1,487 +1,803 @@
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-import os
-import ctypes
-import sys
-from PIL import Image, ImageTk
-import threading
-
-
-def is_admin():
-    """检查当前是否以管理员身份运行"""
+"""图标快速修改 · 单文件版（Flask + 本地浏览器 + desktop.ini）"""
+import ctypes, os, sys, io, time, string, base64, hashlib, tempfile, threading, subprocess, webbrowser
+from flask import Flask, request, jsonify, Response
+app = Flask(__name__)
+app.json.ensure_ascii = False
+K32, S32, U32 = ctypes.windll.kernel32, ctypes.windll.shell32, ctypes.windll.user32
+INI, PORT = 'desktop.ini', 17633
+FA_RD, FA_SYS_HID, SHCNE_ASSOCCHANGED, SHCNF_IDLIST = 0x01, 0x06, 0x08000000, 0x0000
+def need_admin():
     try:
-        return ctypes.windll.shell32.IsUserAnAdmin()
-    except:
-        return False
-
-
-def run_as_admin():
-    """以管理员身份重新启动程序"""
-    if sys.version_info[0] == 3:
-        script = os.path.abspath(sys.argv[0])
-        params = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
-        ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, f'"{script}" {params}', None, 1
-        )
+        if S32.IsUserAnAdmin():
+            return
+    except Exception:
+        pass
+    exe = sys.executable
+    params = '' if getattr(sys, 'frozen', False) else f'"{os.path.abspath(sys.argv[0])}"'
+    S32.ShellExecuteW(None, 'runas', exe, params, None, 1)
     sys.exit()
-
-
-class FolderIconChanger:
-    def __init__(self, root):
-        self.root = root
-        self.root.title("文件夹图标修改工具 - 高级版")
-        self.root.geometry("800x700")  # 调整窗口大小
-        self.root.minsize(700, 600)  # 设置最小尺寸
-        
-        self.folder_path = tk.StringVar()
-        self.icon_files = []
-        self.selected_icon = None
-        self.searching = False
-        
-        self.create_widgets()
-    
-    def create_widgets(self):
-        main_frame = ttk.Frame(self.root, padding="20")
-        main_frame.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
-        
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-        main_frame.columnconfigure(1, weight=1)
-        
-        ttk.Label(main_frame, text="文件夹图标修改工具 - 高级版", font=("Microsoft YaHei", 16, "bold")).grid(row=0, column=0, columnspan=3, pady=(0, 20))
-        
-        ttk.Label(main_frame, text="选择文件夹:", font=("Microsoft YaHei", 10)).grid(row=1, column=0, sticky=tk.W, pady=10)
-        ttk.Entry(main_frame, textvariable=self.folder_path, font=("Microsoft YaHei", 9)).grid(row=1, column=1, sticky=(tk.W, tk.E), pady=10)
-        ttk.Button(main_frame, text="浏览", command=self.browse_folder).grid(row=1, column=2, padx=10, pady=10)
-        
-        ttk.Button(main_frame, text="搜索图标文件", command=self.start_search).grid(row=2, column=0, columnspan=3, pady=10)
-        
-        self.search_status = ttk.Label(main_frame, text="", font=("Microsoft YaHei", 9))
-        self.search_status.grid(row=3, column=0, columnspan=3, pady=5)
-        
-        ttk.Separator(main_frame, orient="horizontal").grid(row=4, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
-        
-        ttk.Label(main_frame, text="找到的图标文件:", font=("Microsoft YaHei", 10, "bold")).grid(row=5, column=0, columnspan=3, pady=(10, 5))
-        
-        # 图标文件列表
-        self.icon_list_frame = ttk.LabelFrame(main_frame, text="图标文件")
-        self.icon_list_frame.grid(row=6, column=0, columnspan=3, sticky=(tk.W, tk.E, tk.N, tk.S), pady=10)
-        self.icon_list_frame.columnconfigure(0, weight=1)
-        self.icon_list_frame.rowconfigure(0, weight=1)
-        
-        self.icon_list = tk.Listbox(self.icon_list_frame, font=("Microsoft YaHei", 9))
-        self.icon_list.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
-        
-        scrollbar = ttk.Scrollbar(self.icon_list_frame, orient=tk.VERTICAL, command=self.icon_list.yview)
-        scrollbar.grid(row=0, column=1, sticky=(tk.N, tk.S))
-        self.icon_list.config(yscrollcommand=scrollbar.set)
-        
-        # 图标预览
-        self.preview_frame = ttk.LabelFrame(main_frame, text="图标预览")
-        self.preview_frame.grid(row=7, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
-        self.preview_frame.columnconfigure(0, weight=1)
-        
-        self.preview_canvas = tk.Canvas(self.preview_frame, height=100, bg="#f0f0f0")
-        self.preview_canvas.grid(row=0, column=0, sticky=(tk.W, tk.E))
-        self.preview_canvas.columnconfigure(0, weight=1)
-        
-        ttk.Separator(main_frame, orient="horizontal").grid(row=8, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
-        
-        # 应用图标按钮（确保可见）
-        apply_btn = ttk.Button(main_frame, text="应用选中的图标", command=self.apply_icon, style="TButton")
-        apply_btn.grid(row=9, column=0, columnspan=3, pady=15)
-        apply_btn.configure(width=30)
-        
-        # 添加视觉反馈
-        style = ttk.Style()
-        style.configure("TButton", font=("Microsoft YaHei", 10, "bold"))
-        
-        ttk.Separator(main_frame, orient="horizontal").grid(row=10, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
-        
-        ttk.Label(main_frame, text="使用说明:", font=('Microsoft YaHei', 10, 'bold')).grid(row=11, column=0, sticky=tk.W, pady=(0, 10))
-        instructions = [
-            "1. 选择要修改图标的文件夹",
-            "2. 点击「搜索图标文件」按钮",
-            "3. 程序会自动搜索该文件夹及其子文件夹中的所有图标文件",
-            "4. 在列表中选择一个图标文件",
-            "5. 点击「应用选中的图标」按钮",
-            "",
-            "支持的文件类型: EXE, DLL, ICO"
-        ]
-        for i, instruction in enumerate(instructions):
-            ttk.Label(main_frame, text=instruction, font=("Microsoft YaHei", 9)).grid(row=12+i, column=0, columnspan=3, sticky=tk.W)
-        
-        # 绑定事件
-        self.icon_list.bind('<<ListboxSelect>>', self.on_icon_select)
-    
-    def browse_folder(self):
-        folder = filedialog.askdirectory(title="选择要修改图标的文件夹")
-        if folder:
-            self.folder_path.set(folder)
-    
-    def start_search(self):
-        folder = self.folder_path.get()
-        if not folder or not os.path.isdir(folder):
-            messagebox.showerror("错误", "请选择有效的文件夹！")
-            return
-        
-        self.search_status.config(text="正在搜索图标文件，请稍候...")
-        self.icon_list.delete(0, tk.END)
-        self.icon_files = []
-        self.searching = True
-        
-        # 启动搜索线程
-        search_thread = threading.Thread(target=self.search_icon_files, args=(folder,))
-        search_thread.daemon = True
-        search_thread.start()
-    
-    def search_icon_files(self, folder):
-        """搜索文件夹及其子文件夹中的图标文件"""
-        supported_extensions = ['.exe', '.dll', '.ico']
-        found_files = []
-        
-        try:
-            for root, dirs, files in os.walk(folder):
-                if not self.searching:
-                    break
-                
-                for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in supported_extensions:
-                        file_path = os.path.join(root, file)
-                        found_files.append(file_path)
-        except Exception as e:
-            print(f"搜索时出错: {e}")
-        
-        # 更新UI
-        self.root.after(0, self.update_icon_list, found_files)
-    
-    def update_icon_list(self, found_files):
-        """更新图标文件列表"""
-        self.icon_files = found_files
-        
-        for file_path in found_files:
-            display_name = os.path.relpath(file_path, self.folder_path.get())
-            self.icon_list.insert(tk.END, display_name)
-        
-        count = len(found_files)
-        self.search_status.config(text=f"搜索完成，找到 {count} 个图标文件")
-        self.searching = False
-    
-    def on_icon_select(self, event):
-        """选择图标文件时的处理"""
-        selection = self.icon_list.curselection()
-        if not selection:
-            return
-        
-        index = selection[0]
-        if 0 <= index < len(self.icon_files):
-            self.selected_icon = self.icon_files[index]
-            self.show_icon_preview(self.selected_icon)
-    
-    def show_icon_preview(self, icon_file):
-        """显示图标预览"""
-        self.preview_canvas.delete('all')
-        
-        try:
-            # 尝试从文件中提取图标
-            icon_ext = os.path.splitext(icon_file)[1].lower()
-            
-            if icon_ext == '.ico':
-                # 预览 ICO 文件
-                img = Image.open(icon_file)
-                img.thumbnail((64, 64), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(img)
-                self.preview_canvas.create_image(20, 20, anchor=tk.NW, image=photo)
-                self.preview_canvas.photo = photo
+def notify_shell():
+    try:
+        S32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)
+    except Exception:
+        pass
+def pick(kind, title):
+    import tkinter as tk
+    from tkinter import filedialog
+    r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)
+    if kind == 'folder':
+        v = filedialog.askdirectory(parent=r, title=title)
+    else:
+        v = filedialog.askopenfilename(parent=r, title=title,filetypes=[('图标文件', '*.ico *.exe *.dll'), ('所有文件', '*.*')])
+    r.destroy()
+    return v or ''
+def _decode(b):
+    if b[:2] == b'\xff\xfe': return b[2:].decode('utf-16-le', 'ignore')
+    if b[:2] == b'\xfe\xff': return b[2:].decode('utf-16-be', 'ignore')
+    if b[:3] == b'\xef\xbb\xbf': return b[3:].decode('utf-8', 'ignore')
+    try:
+        return b.decode('utf-8')
+    except UnicodeDecodeError:
+        return b.decode('gbk', 'ignore')
+_ini_cache = {}
+INI_TTL = 1.5   # 秒：TTL 内不再 stat，写操作会主动清
+def read_ini(folder):
+    """解析 desktop.ini：TTL + mtime 双闸，常态零系统调用"""
+    now = time.monotonic()
+    hit = _ini_cache.get(folder)
+    if hit and now - hit[2] < INI_TTL:
+        return hit[1]
+    p = os.path.join(folder, INI)
+    try:
+        st = os.stat(p)
+    except OSError:
+        _ini_cache[folder] = (None, None, now)
+        return None
+    stamp = (st.st_mtime_ns, st.st_size)
+    if hit and hit[0] == stamp:
+        _ini_cache[folder] = (stamp, hit[1], now)
+        return hit[1]
+    try:
+        with open(p, 'rb') as f:
+            text = _decode(f.read())
+    except OSError:
+        return None
+    res = {'_raw': text, 'icon': None, 'idx': 0, 'display': None}
+    sec = ''
+    for line in text.splitlines():
+        s = line.strip().lstrip('\ufeff')
+        if not s:
+            continue
+        if s[0] == '[' and s[-1] == ']':
+            sec = s.lower()
+            continue
+        if sec != '[.shellclassinfo]' or '=' not in s:
+            continue
+        k, v = s.split('=', 1)
+        k, v = k.strip().lower(), v.strip()
+        if k in ('iconresource', 'iconfile') and res['icon'] is None:
+            if ',' in v:
+                res['icon'] = v.rsplit(',', 1)[0].strip()
+                try:
+                    res['idx'] = int(v.rsplit(',', 1)[1])
+                except ValueError:
+                    res['idx'] = 0
             else:
-                # 尝试从 EXE/DLL 文件提取图标
-                try:
-                    import win32ui
-                    import win32gui
-                    
-                    large, small = win32gui.ExtractIconEx(icon_file, 0)
-                    if large:
-                        # 创建位图
-                        hdc = win32ui.CreateDCFromHandle(win32gui.GetDC(0))
-                        hbmp = win32ui.CreateBitmap()
-                        hbmp.CreateCompatibleBitmap(hdc, 64, 64)
-                        hdcMem = hdc.CreateCompatibleDC()
-                        hdcMem.SelectObject(hbmp)
-                        
-                        # 绘制图标
-                        win32gui.DrawIconEx(hdcMem.GetHandleOutput(), 0, 0, large[0], 64, 64, 0, None, 0x0003)
-                        
-                        # 转换为 PIL 图像
-                        bmpinfo = hbmp.GetInfo()
-                        bmpstr = hbmp.GetBitmapBits(True)
-                        img = Image.frombuffer('RGB', (64, 64), bmpstr, 'raw', 'BGRX', 0, 1)
-                        
-                        # 显示预览
-                        photo = ImageTk.PhotoImage(img)
-                        self.preview_canvas.create_image(20, 20, anchor=tk.NW, image=photo)
-                        self.preview_canvas.photo = photo
-                        
-                        # 清理
-                        for icon in large + small:
-                            try:
-                                win32gui.DestroyIcon(icon)
-                            except:
-                                pass
-                    else:
-                        # 无法提取图标，显示文件信息
-                        self.preview_canvas.create_text(20, 30, anchor=tk.W, text="无法提取图标")
-                except ImportError:
-                    # 没有 pywin32，显示文件信息
-                    self.preview_canvas.create_text(20, 30, anchor=tk.W, text="需要 pywin32 才能预览 EXE/DLL 图标")
-            
-            # 显示文件信息
-            self.preview_canvas.create_text(100, 30, anchor=tk.W, text=f"文件: {os.path.basename(icon_file)}")
-            self.preview_canvas.create_text(100, 50, anchor=tk.W, text=f"路径: {os.path.relpath(icon_file, self.folder_path.get())}")
-        except Exception as e:
-            self.preview_canvas.create_text(20, 30, anchor=tk.W, text=f"预览失败: {e}")
-    
-    def set_folder_icon(self, folder_path, icon_path, icon_index=0):
-        """使用 Windows 官方 API 设置文件夹图标"""
+                res['icon'] = v
+        elif k == 'localizedresourcename':
+            res['display'] = v
+    if res['icon'] and not os.path.isabs(res['icon']):
+        res['icon'] = os.path.abspath(os.path.join(folder, res['icon']))
+    res['_stamp'] = str(st.st_mtime_ns)
+    _ini_cache[folder] = (stamp, res, now)
+    return res
+def write_ini(folder, icon=None, idx=None, display=None):
+    """None=保持不变，''=清除"""
+    folder = os.path.abspath(folder)
+    p = os.path.join(folder, INI)
+    cur = read_ini(folder) or {'_raw': '', 'icon': None, 'idx': 0, 'display': None}
+    fic = cur['icon'] if icon is None else icon
+    fidx = cur['idx'] if idx is None else idx
+    fdp = cur['display'] if display is None else display
+    if not fic and not fdp:
         try:
-            # 确保路径格式正确
-            folder_path = os.path.abspath(folder_path)
-            icon_path = os.path.abspath(icon_path)
-            
-            print(f"尝试使用官方 API:")
-            print(f"  文件夹路径: {folder_path}")
-            print(f"  图标文件路径: {icon_path}")
-            
-            # 尝试使用另一种方法：通过修改文件夹的自定义属性
+            K32.SetFileAttributesW(p, 0)
+            os.remove(p)
+        except OSError:
+            pass
+        a = K32.GetFileAttributesW(folder)
+        if a & FA_RD:
+            K32.SetFileAttributesW(folder, a & ~FA_RD)
+        _ini_cache.pop(folder, None)
+        notify_shell()
+        return True
+    lines = ['[.ShellClassInfo]']
+    if fic:
+        lines.append(f'IconResource={fic},{fidx or 0}')
+    if fdp:
+        lines.append('LocalizedResourceName=' + fdp)
+    extra, sec = [], ''
+    for line in cur['_raw'].splitlines():
+        s = line.strip().lstrip('\ufeff')
+        if not s:
+            continue
+        if s[0] == '[' and s[-1] == ']':
+            sec = s.lower()
+            if sec != '[.shellclassinfo]':
+                extra.append(s)
+        elif sec and sec != '[.shellclassinfo]':
+            extra.append(line.rstrip())
+    if extra:
+        lines += [''] + extra
+    body = '\r\n'.join(lines) + '\r\n'
+    try:
+        K32.SetFileAttributesW(p, 0)
+        os.remove(p)
+    except OSError:
+        pass
+    try:
+        with open(p, 'wb') as f:
+            f.write(body.encode('utf-16'))
+    except OSError:
+        with open(p, 'wb') as f:
+            f.write(body.encode('utf-8-sig'))
+    K32.SetFileAttributesW(p, FA_SYS_HID)
+    K32.SetFileAttributesW(folder, K32.GetFileAttributesW(folder) | FA_RD)
+    _ini_cache.pop(folder, None)
+    notify_shell()
+    return True
+_cache_dir = os.path.join(tempfile.gettempdir(), 'iconfix-icon-cache')
+_mem, _lock, _gdi_lock = {}, threading.Lock(), threading.Lock()
+def _stamp(p):
+    """只用 mtime_ns：目录的 st_size 在 scandir 与 os.stat 之间不一致（0 vs 4096）"""
+    try:
+        return str(os.stat(p).st_mtime_ns)
+    except OSError:
+        return '0'
+def _hicon_png(hicon, size):
+    """HICON → PNG，白底 + 完整 GDI 回收"""
+    import win32ui, win32gui
+    from PIL import Image
+    screen = win32gui.GetDC(0)
+    hdc = mem = bmp = None
+    try:
+        hdc = win32ui.CreateDCFromHandle(screen)
+        mem = hdc.CreateCompatibleDC()
+        bmp = win32ui.CreateBitmap()
+        bmp.CreateCompatibleBitmap(hdc, size, size)
+        mem.SelectObject(bmp)
+        mem.FillSolidRect((0, 0, size, size), 0xFFFFFF)
+        win32gui.DrawIconEx(mem.GetHandleOutput(), 0, 0, hicon, size, size, 0, None, 3)
+        img = Image.frombuffer('RGB', (size, size), bmp.GetBitmapBits(True), 'raw', 'BGRX', 0, 1)
+        out = io.BytesIO()
+        img.save(out, 'PNG')
+        return out.getvalue()
+    finally:
+        for fn in (lambda: win32gui.DeleteObject(bmp.GetHandle()) if bmp else None,lambda: mem.DeleteDC() if mem else None,lambda: hdc.DeleteDC() if hdc else None,lambda: win32gui.ReleaseDC(0, screen)):
             try:
-                import win32com.client
-                shell = win32com.client.Dispatch("Shell.Application")
-                folder = shell.NameSpace(folder_path)
-                if folder:
-                    print("  成功获取文件夹对象")
-                    # 这里我们使用备用方法，因为COM接口也可能有问题
-                    return False
-            except Exception as e:
-                print(f"  COM 接口调用失败: {e}")
-            
-            # 直接使用备用方法，因为它更可靠
-            print("  直接使用备用方法")
-            return False
-        except Exception as e:
-            print(f"设置图标时出错: {e}")
-            return False
-    
-    def clear_icon_cache(self):
-        """清理图标缓存"""
+                fn()
+            except Exception:
+                pass
+def shell_icon(path, size):
+    """SHGetFileInfoW：拿系统对该路径的显示图标；小尺寸走原生 16px"""
+    from ctypes import wintypes
+    class SHFI(ctypes.Structure):
+        _fields_ = [('hIcon', wintypes.HICON), ('iIcon', ctypes.c_int), ('attr', wintypes.DWORD),('name', wintypes.WCHAR * 260), ('type', wintypes.WCHAR * 80)]
+    fi = SHFI()
+    S32.SHGetFileInfoW(path, 0, ctypes.byref(fi), ctypes.sizeof(fi), 0x100 | (0x1 if size <= 20 else 0))
+    if not fi.hIcon:
+        return None
+    try:
+        return _hicon_png(fi.hIcon, size)
+    finally:
         try:
-            # 方法1: 使用 SHChangeNotify
-            ctypes.windll.shell32.SHChangeNotify(0x8000000, 0x0000, None, None)
-            
-            # 方法3: 清理图标缓存数据库
-            try:
-                cache_path = os.path.join(os.environ['LOCALAPPDATA'], 'Microsoft', 'Windows', 'Explorer')
-                for file in os.listdir(cache_path):
-                    if file.startswith('iconcache_'):
-                        try:
-                            os.unlink(os.path.join(cache_path, file))
-                        except:
-                            pass
-            except Exception as e:
-                print(f"清理图标缓存数据库时出错: {e}")
-                
-        except Exception as e:
-            print(f"清理图标缓存时出错: {e}")
-    
-    def set_folder_icon_alternate(self, folder_path, icon_path):
-        """备用方法：创建 desktop.ini 文件"""
+            U32.DestroyIcon(fi.hIcon)
+        except Exception:
+            pass
+def file_icon(path, size, idx=0):
+    """从 exe/dll/ico 取图标：按 ini 索引 → 索引 0 → Shell 兜底"""
+    import win32gui
+    from PIL import Image
+    if path.lower().endswith('.ico'):
+        img = Image.open(path).convert('RGBA')
+        img.thumbnail((size, size), Image.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, 'PNG')
+        return out.getvalue()
+    for i in dict.fromkeys((idx, 0)):
         try:
-            # 确保路径格式正确
-            folder_path = os.path.abspath(folder_path)
-            icon_path = os.path.abspath(icon_path)
-            
-            desktop_ini = os.path.join(folder_path, "desktop.ini")
-            
-            print(f"准备修改图标：")
-            print(f"  文件夹路径: {folder_path}")
-            print(f"  图标文件路径: {icon_path}")
-            print(f"  desktop.ini 路径: {desktop_ini}")
-            
-            # 尝试删除旧文件
-            if os.path.exists(desktop_ini):
-                try:
-                    os.chmod(desktop_ini, 0o777)
-                    os.unlink(desktop_ini)
-                    print("  已删除旧的 desktop.ini 文件")
-                except Exception as e:
-                    print(f"  删除旧文件失败: {e}")
-            
-            # 创建 desktop.ini 文件（使用 UTF-8 编码，支持中文路径）
+            large, small = win32gui.ExtractIconEx(path, i)
+        except Exception:
+            break
+        png = _hicon_png(large[0], size) if large else None
+        for h in list(large) + list(small):
             try:
-                # 尝试使用相对路径
-                try:
-                    rel_icon_path = os.path.relpath(icon_path, folder_path)
-                    print(f"  使用相对路径: {rel_icon_path}")
-                except:
-                    rel_icon_path = icon_path
-                    print(f"  使用绝对路径: {rel_icon_path}")
-                
-                # 使用 UTF-8 编码创建文件
-                content = f"[.ShellClassInfo]\r\n"
-                content += f"IconResource={rel_icon_path},0\r\n"
-                
-                with open(desktop_ini, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                print("  已创建新的 desktop.ini 文件（UTF-8 编码）")
+                win32gui.DestroyIcon(h)
+            except Exception:
+                pass
+        if png:
+            return png
+    return shell_icon(path, size)
+def icon_png(path, size=32, idx=0, extract=False, only_cache=False, stamp=None):
+    """only_cache=True 时只查缓存、绝不提取，用于列表内联；stamp 可复用调用方已取到的 stat"""
+    key = hashlib.sha1(f'{path}|{size}|{idx}|{extract}|{stamp or _stamp(path)}'.encode('utf-8', 'ignore')).hexdigest()
+    with _lock:
+        hit = _mem.get(key)
+    if hit is not None:
+        return hit
+    fp = os.path.join(_cache_dir, key + '.png')
+    try:
+        with open(fp, 'rb') as f:
+            data = f.read()
+    except OSError:
+        data = None
+    if data is None:
+        if only_cache:
+            return None
+        with _gdi_lock:
+            try:
+                data = file_icon(path, size, idx) if extract else shell_icon(path, size)
             except Exception as e:
-                # 如果失败，使用绝对路径和 ANSI 编码
-                content = f"[.ShellClassInfo]\r\n"
-                content += f"IconResource={icon_path},0\r\n"
-                
-                with open(desktop_ini, 'w', encoding='ansi', errors='ignore') as f:
-                    f.write(content)
-                print(f"  已创建新的 desktop.ini 文件（ANSI 编码，忽略错误）: {e}")
-            
-            print(f"  desktop.ini 内容:\n{content}")
-            
-            # 验证文件是否成功创建
-            if os.path.exists(desktop_ini):
-                print(f"  验证：文件已存在，大小: {os.path.getsize(desktop_ini)} 字节")
-                # 尝试用不同编码读取文件
+                print(f'icon({path}): {e}')
+                data = None
+        if data:
+            try:
+                os.makedirs(_cache_dir, exist_ok=True)
+                with open(fp, 'wb') as f:
+                    f.write(data)
+            except OSError:
+                pass
+    if data:
+        with _lock:
+            _mem[key] = data
+    return data
+def _inline_icon(path, size=16, idx=0, extract=False, stamp=None):
+    b = icon_png(path, size, idx, extract, only_cache=True, stamp=stamp)
+    return base64.b64encode(b).decode('ascii') if b else None
+def drives_info():
+    out = []
+    for L in string.ascii_uppercase:
+        dp = f'{L}:\\'
+        if not os.path.isdir(dp):
+            continue
+        vol, fs = ctypes.create_unicode_buffer(261), ctypes.create_unicode_buffer(261)
+        label = vol.value if K32.GetVolumeInformationW(dp, vol, 261, None, None, None, fs, 261) else ''
+        free, total = ctypes.c_ulonglong(), ctypes.c_ulonglong()
+        try:
+            K32.GetDiskFreeSpaceExW(dp, ctypes.byref(free), ctypes.byref(total), None)
+        except Exception:
+            pass
+        out.append({'path': dp, 'letter': f'{L}:', 'label': label,'type': K32.GetDriveTypeW(dp), 'total': total.value, 'free': free.value})
+    return out
+parent_of = lambda p: '' if os.path.dirname(p) in ('', p) else os.path.dirname(p)
+@app.route('/')
+def index():
+    r = Response(HTML_PAGE, mimetype='text/html')
+    r.headers['Cache-Control'] = 'no-store'
+    return r
+@app.route('/icon')
+def icon_route():
+    path = request.args.get('path', '')
+    try:
+        size = max(16, min(int(request.args.get('size', 32)), 256))
+    except ValueError:
+        size = 32
+    if not path:
+        return Response(status=404)
+    data = None
+    if os.path.isdir(path):
+        ini = read_ini(path)
+        if ini and ini['icon'] and os.path.isfile(ini['icon']):
+            data = icon_png(ini['icon'], size, ini['idx'], True, stamp=ini.get('_stamp'))
+        if not data:
+            data = icon_png(path, size)
+    else:
+        data = icon_png(path, size)
+    if not data and size != 32:
+        data = icon_png(path, 32)
+    if not data:
+        return Response(status=404)
+    r = Response(data, mimetype='image/png')
+    r.headers['Cache-Control'] = 'public, max-age=86400'
+    return r
+@app.route('/api/drives')
+def api_drives():
+    return jsonify([d['path'] for d in drives_info()])
+
+@app.route('/api/browse')
+def api_browse():
+    raw = request.args.get('path', '')
+    info = drives_info()
+    drives = [d['path'] for d in info]
+    if not raw:
+        items = [{'name': d['label'] or d['letter'], 'path': d['path'], 'is_dir': True, 'kind': 'drive','letter': d['letter'], 'label': d['label'], 'dtype': d['type'],'total': d['total'], 'free': d['free'], 'size': 0, 'ext': '', 'ver': 0,'d': _inline_icon(d['path'], 16)} for d in info]
+        return jsonify(ok=True, path='', parent=None, items=items, drives=drives, skipped=0)
+    path = os.path.abspath(raw)
+    if not os.path.isdir(path):
+        return jsonify(ok=False, msg='路径不存在', path=path, parent=parent_of(path), items=[], drives=drives)
+    dirs, files, skipped = [], [], 0
+    try:
+        with os.scandir(path) as it:
+            for e in it:
                 try:
-                    with open(desktop_ini, 'r', encoding='ansi') as f:
-                        actual_content = f.read()
-                    print(f"  实际读取的内容 (ANSI):\n{actual_content}")
-                except:
-                    try:
-                        with open(desktop_ini, 'r', encoding='utf-8') as f:
-                            actual_content = f.read()
-                        print(f"  实际读取的内容 (UTF-8):\n{actual_content}")
-                    except:
-                        try:
-                            with open(desktop_ini, 'r', encoding='gbk') as f:
-                                actual_content = f.read()
-                            print(f"  实际读取的内容 (GBK):\n{actual_content}")
-                        except:
-                            print("  无法读取文件内容（编码问题）")
-            else:
-                print("  验证：文件创建失败！")
-            
-            # 设置文件属性
-            FILE_ATTRIBUTE_SYSTEM = 0x00000004
-            FILE_ATTRIBUTE_HIDDEN = 0x00000002
-            try:
-                # 获取当前属性
-                current_attrs = ctypes.windll.kernel32.GetFileAttributesW(desktop_ini)
-                print(f"  当前 desktop.ini 属性: {current_attrs}")
-                
-                # 设置新属性
-                result = ctypes.windll.kernel32.SetFileAttributesW(desktop_ini, FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN)
-                print(f"  设置属性结果: {result}")
-                
-                # 验证新属性
-                new_attrs = ctypes.windll.kernel32.GetFileAttributesW(desktop_ini)
-                print(f"  新的 desktop.ini 属性: {new_attrs}")
-                print("  已设置 desktop.ini 文件属性")
-            except Exception as e:
-                print(f"  设置文件属性失败: {e}")
-            
-            # 设置文件夹属性
-            FILE_ATTRIBUTE_READONLY = 0x00000001
-            try:
-                # 获取当前属性
-                current_attrs = ctypes.windll.kernel32.GetFileAttributesW(folder_path)
-                print(f"  当前文件夹属性: {current_attrs}")
-                
-                # 设置新属性
-                result = ctypes.windll.kernel32.SetFileAttributesW(folder_path, current_attrs | FILE_ATTRIBUTE_READONLY)
-                print(f"  设置文件夹属性结果: {result}")
-                
-                # 验证新属性
-                new_attrs = ctypes.windll.kernel32.GetFileAttributesW(folder_path)
-                print(f"  新的文件夹属性: {new_attrs}")
-                print("  已设置文件夹只读属性")
-            except Exception as e:
-                print(f"  设置文件夹属性失败: {e}")
-            
-            # 检查文件夹是否为系统文件夹
-            try:
-                is_system_folder = os.path.join(folder_path, "desktop.ini")
-                if os.path.exists(is_system_folder):
-                    print("  验证：desktop.ini 文件存在于目标文件夹中")
-                    # 检查文件权限
-                    import stat
-                    file_stat = os.stat(is_system_folder)
-                    print(f"  文件权限: {oct(file_stat.st_mode)[-4:]}")
+                    isdir = e.is_dir()
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    skipped += 1
+                    continue
+                if isdir:
+                    ini = read_ini(e.path)
+                    dsc = str(st.st_mtime_ns)
+                    inline = None
+                    if ini and ini['icon'] and os.path.isfile(ini['icon']):
+                        inline = _inline_icon(ini['icon'], 16, ini['idx'], True, ini.get('_stamp'))
+                    if not inline:
+                        inline = _inline_icon(e.path, 16, stamp=dsc)
+                    dirs.append({'name': e.name, 'path': e.path, 'is_dir': True, 'kind': 'folder','display': ini['display'] if ini else None,'icon': ini['icon'] if ini else None,'has_ini': bool(ini), 'ver': int(st.st_mtime), 'ext': '', 'size': 0,'d': inline})
                 else:
-                    print("  验证：desktop.ini 文件不存在于目标文件夹中！")
-            except Exception as e:
-                print(f"  检查文件权限时出错: {e}")
-            
-            # 清理图标缓存
-            self.clear_icon_cache()
-            print("  已清理图标缓存")
-            
-            print("备用方法成功")
-            return True
-        except Exception as e:
-            print(f"备用方法出错: {e}")
-            return False
-    
-    def apply_icon(self):
-        """应用选中的图标"""
-        folder = self.folder_path.get()
-        if not folder or not os.path.isdir(folder):
-            messagebox.showerror("错误", "请选择有效的文件夹！")
-            return
-        
-        if not self.selected_icon:
-            messagebox.showerror("错误", "请先选择一个图标文件！")
-            return
-        
-        # 已经在启动时检查过权限，这里不再检查
-        
-        try:
-            # 直接使用备用方法，因为它更可靠
-            success = self.set_folder_icon_alternate(folder, self.selected_icon)
-            
-            if success:
-                messagebox.showinfo(
-                    "成功", 
-                    f"文件夹图标已修改成功！\n\n" +
-                    f"文件夹: {folder}\n" +
-                    f"图标文件: {self.selected_icon}\n\n" +
-                    f"操作详情:\n" +
-                    f"- 已创建/更新 desktop.ini 文件\n" +
-                    f"- 已设置文件系统属性\n" +
-                    f"- 已清理图标缓存\n" +
-                    f"- 已重启 Windows 资源管理器\n\n" +
-                    f"请等待几秒钟后查看效果，可能需要按 F5 刷新文件夹。"
-                )
-            else:
-                messagebox.showerror("错误", "修改图标失败，请尝试手动修改。")
-        except Exception as e:
-            messagebox.showerror("错误", f"修改图标时出错：\n{str(e)}")
-    
-    def stop_search(self):
-        """停止搜索"""
-        self.searching = False
+                    ext = os.path.splitext(e.name)[1][1:].lower()
+                    files.append({'name': e.name, 'path': e.path, 'is_dir': False,'kind': 'exe' if ext in ('exe', 'dll', 'ico') else 'file','display': None, 'icon': None, 'has_ini': False,'ext': ext, 'size': st.st_size, 'ver': int(st.st_mtime),'d': _inline_icon(e.path, 16, stamp=str(st.st_mtime_ns))})
+    except PermissionError:
+        return jsonify(ok=False, msg='没有权限访问这个文件夹', path=path,parent=parent_of(path), items=[], drives=drives)
+    dirs.sort(key=lambda x: x['name'].lower())
+    files.sort(key=lambda x: x['name'].lower())
+    return jsonify(ok=True, path=path, parent=parent_of(path), items=dirs + files,drives=drives, skipped=skipped)
+@app.route('/api/set_icon', methods=['POST'])
+def api_set_icon():
+    d = request.get_json(silent=True) or {}
+    folder, ic = d.get('folder', ''), (d.get('icon') or '').strip()
+    if not folder or not os.path.isdir(folder):
+        return jsonify(ok=False, msg='文件夹不存在')
+    if ic and not os.path.isfile(ic):
+        return jsonify(ok=False, msg='图标来源不存在')
+    return jsonify(ok=write_ini(folder, icon=ic, idx=0))
+@app.route('/api/set_display', methods=['POST'])
+def api_set_display():
+    d = request.get_json(silent=True) or {}
+    folder = d.get('folder', '')
+    if not folder or not os.path.isdir(folder):
+        return jsonify(ok=False, msg='文件夹不存在')
+    return jsonify(ok=write_ini(folder, display=(d.get('display') or '').strip()))
+@app.route('/api/reset', methods=['POST'])
+def api_reset():
+    d = request.get_json(silent=True) or {}
+    folder = d.get('folder', '')
+    if not folder or not os.path.isdir(folder):
+        return jsonify(ok=False, msg='文件夹不存在')
+    return jsonify(ok=write_ini(folder, icon='', display=''))
+@app.route('/api/pick_folder')
+def api_pick_folder():
+    return jsonify(path=pick('folder', '选择文件夹'))
+@app.route('/api/pick_icon_file')
+def api_pick_icon():
+    return jsonify(path=pick('file', '选择图标文件（EXE / DLL / ICO）'))
+@app.route('/api/open', methods=['POST'])
+def api_open():
+    p = (request.get_json(silent=True) or {}).get('path', '')
+    if not p or not os.path.exists(p):
+        return jsonify(ok=False)
+    subprocess.Popen(['explorer', '/select,' + p] if os.path.isfile(p) else ['explorer', p])
+    return jsonify(ok=True)
+@app.route('/api/search_icons')
+def api_search_icons():
+    folder = request.args.get('folder', '')
+    try:
+        limit = min(int(request.args.get('limit', 200)), 500)
+    except ValueError:
+        limit = 200
+    if not folder or not os.path.isdir(folder):
+        return jsonify([])
+    junk = ('api-ms-win-', 'ext-ms-', 'ucrtbase', 'vcruntime', 'msvcp', 'concrt', 'vccorlib')
+    buckets = {'exe': [], 'ico': [], 'dll': []}
+    seen = set()
+    for n, (root, dirs, files) in enumerate(os.walk(folder)):
+        if n > 500:
+            break
+        for f in sorted(files):
+            low = f.lower()
+            if low.startswith(junk) or low in seen:
+                continue
+            ext = os.path.splitext(low)[1]
+            if ext not in ('.exe', '.dll', '.ico'):
+                continue
+            fp = os.path.join(root, f)
+            if not os.path.isfile(fp):
+                continue
+            seen.add(low)
+            buckets[ext[1:]].append({'name': f, 'abs': fp, 'rel': os.path.relpath(fp, folder)})
+        if len(buckets['exe']) + len(buckets['ico']) >= limit:
+            break
+    return jsonify((buckets['exe'] + buckets['ico'] + buckets['dll'])[:limit])
+_com = threading.local()
+def _lnk_target(lnk):
+    """每线程只 CoInitialize 一次并复用 WScript.Shell，124 条快捷方式从 124 次 Dispatch 降到 1 次"""
+    import pythoncom
+    from win32com.client import Dispatch
+    sh = getattr(_com, 'sh', None)
+    if sh is None:
+        pythoncom.CoInitialize()
+        sh = _com.sh = Dispatch('WScript.Shell')
+    return sh.CreateShortcut(lnk).TargetPath or ''
+def _ancestors(target):
+    out, d = [], os.path.dirname(target)
+    while d and len(out) < 24:
+        out.append(d)
+        par = os.path.dirname(d)
+        if par == d:
+            break
+        d = par
+    return out
+@app.route('/api/shortcuts')
+def api_shortcuts():
+    up = os.environ.get('USERPROFILE', '')
+    roots = [os.path.join(up, 'Desktop'), os.path.join(os.environ.get('PUBLIC', r'C:\Users\Public'), 'Desktop'),os.path.join(os.environ.get('APPDATA', ''), r'Microsoft\Windows\Start Menu\Programs'),r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs']
+    out, seen = [], set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, files in os.walk(root):
+            if dirpath[len(root):].count(os.sep) >= 3:
+                dirnames[:] = []
+            for f in files:
+                if not f.lower().endswith('.lnk'):
+                    continue
+                try:
+                    t = _lnk_target(os.path.join(dirpath, f))
+                except Exception:
+                    continue
+                if not t or t in seen or not os.path.isfile(t) or not t.lower().endswith(('.exe', '.dll', '.ico')):
+                    continue
+                seen.add(t)
+                out.append({'lnk': os.path.join(dirpath, f), 'name': os.path.splitext(f)[0],'target': t, 'ancestors': _ancestors(t)})
+                if len(out) >= 200:
+                    return jsonify(out)
+    return jsonify(out)
+
+HTML_PAGE = r'''<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图标快速修改</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}:root{--bg:#FAFAFA;--sf:#FFF;--sub:#F7F7F7;--hv:#F4F4F4;--pr:#ECECEC;--sel:#E5F1FB;--ln:#E6E6E6;--ln2:#F0F0F0;--t1:#1A1A1A;--t2:#5C5C5C;--t3:#8A8A8A;--ac:#0067C0;--acp:#00518F;--acs:#E8F2FC;--mono:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace}html,body{height:100%}body{margin:0;display:flex;flex-direction:column;height:100vh;overflow:hidden;background:var(--bg);font:13px/1.45 "Segoe UI Variable Text","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;color:var(--t1);-webkit-font-smoothing:antialiased}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}input,select{font:inherit;color:inherit}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;flex:none}:focus{outline:none}:focus-visible{outline:2px solid var(--ac);outline-offset:1px;border-radius:4px}.top{height:44px;flex:none;display:flex;align-items:center;gap:14px;padding:0 12px 0 14px;background:var(--sf);border-bottom:1px solid var(--ln)}.brand{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;white-space:nowrap}.brand .mark{color:var(--ac)}
+.crumbs{flex:1;display:flex;align-items:center;gap:1px;min-width:0;overflow:hidden;font-size:12px}.crumbs a{color:var(--t2);text-decoration:none;padding:3px 7px;border-radius:5px;white-space:nowrap}.crumbs a:hover{background:var(--hv);color:var(--t1)}.crumbs .cur{color:var(--t1);font-weight:600;padding:3px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.crumbs .sep{color:#C8C8C8;display:flex;margin:0 -1px}.tools{display:flex;align-items:center;gap:6px;flex:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--ln);border-radius:6px;background:var(--sf);font-size:12px;white-space:nowrap;transition:background 120ms}.btn:hover{background:var(--hv)}.btn:active{background:var(--pr)}.btn.primary{background:var(--ac);border-color:var(--ac);color:#FFF;font-weight:500}.btn.primary:hover{background:#0A6FCC}.btn.primary:active{background:var(--acp)}
+.btn.ghost{border-color:transparent;color:var(--t2)}.btn.ghost:hover{background:var(--hv);color:var(--t1)}.btn[disabled]{opacity:.45;cursor:default}.btn[disabled]:hover{background:var(--sf)}.btn.w{width:100%}.iconbtn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;color:var(--t2)}
+.iconbtn:hover{background:var(--hv);color:var(--t1)}.pathbar{height:24px;flex:none;display:flex;align-items:center;padding:0 14px;background:var(--sub);border-bottom:1px solid var(--ln2);font-family:var(--mono);font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.main{flex:1;display:flex;min-height:0}.list{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--sf)}.thead{flex:none;display:flex;align-items:center;height:26px;padding:0 16px;font-size:11px;color:var(--t3);border-bottom:1px solid var(--ln2)}.thead .c{flex:1}
+.thead .ty{width:104px}.thead .sz{width:92px;text-align:right}.rows{flex:1;overflow:auto;outline:none}.row{display:flex;align-items:center;min-height:34px;padding:5px 14px;border-left:2px solid transparent;cursor:default;user-select:none}.row:hover{background:var(--hv)}.row.sel{background:var(--sel);border-left-color:var(--ac)}
+.row .c{flex:1;display:flex;align-items:center;gap:9px;min-width:0}.row .ico{width:18px;display:flex;justify-content:center;flex:none}.row .ico img{width:16px;height:16px;display:block}img.dead{opacity:.16}.row .nm{min-width:0;display:flex;flex-direction:column;gap:1px}.row .n1{display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n2{font-size:11px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .ty{width:104px;font-size:12px;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .sz{width:92px;text-align:right;font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}.pill{flex:none;font-size:10.5px;line-height:15px;padding:0 5px;border-radius:4px;background:#EFEFEF;color:#5C5C5C}.empty{padding:56px 20px;text-align:center;color:var(--t3);font-size:12px;line-height:2}.panel{width:336px;flex:none;display:flex;flex-direction:column;overflow:auto;background:var(--bg);border-left:1px solid var(--ln)}
+.ph{display:flex;align-items:flex-start;gap:12px;padding:16px}.ph img{width:44px;height:44px;flex:none;margin-top:1px}.ph .nm{font-size:14px;font-weight:600;line-height:1.35;word-break:break-all;display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ph .mt{font-size:11px;color:var(--t3);margin-top:3px;word-break:break-all}.ph .mt.p{font-family:var(--mono)}.fields{margin:0;padding:12px 16px 14px;display:grid;grid-template-columns:58px 1fr;gap:7px 10px;background:var(--sf);border-top:1px solid var(--ln2);border-bottom:1px solid var(--ln2);font-size:12px}
+.fields dt{color:var(--t3);font-size:11.5px;padding-top:1px}.fields dd{margin:0;word-break:break-all;line-height:1.5}.fields dd.m{font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere}.fields dd .dim{font-size:11px;color:var(--t3);margin-top:1px}.acts{padding:14px 16px 18px;display:flex;flex-direction:column;gap:8px;background:var(--sf);flex:1 0 auto}.acts.flat{background:transparent;padding-top:8px}
+.cap{font-size:11px;color:var(--t3)}.hr{height:1px;background:var(--ln2);margin:4px 0}.pair{display:flex;gap:8px}.pair .btn{flex:1}.pair .btn.primary{flex:none;padding:0 14px}.acts input{height:28px;min-width:0;padding:0 9px;border:1px solid var(--ln);border-radius:6px;font-size:12px;background:var(--sf)}
+.acts input:hover{border-color:#D5D5D5}.acts input:focus{outline:none;border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac)}select{height:28px;border:1px solid var(--ln);border-radius:6px;background:var(--sf);font-size:12px;padding:0 6px;max-width:100%}.status{height:26px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 16px;background:var(--sf);border-top:1px solid var(--ln);font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden}.status .r{overflow:hidden;text-overflow:ellipsis}.mask{position:fixed;inset:0;background:rgba(0,0,0,.24);display:none;align-items:center;justify-content:center;z-index:50}
+.mask.on{display:flex}.dlg{width:min(760px,94vw);max-height:80vh;display:flex;flex-direction:column;background:var(--sf);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12);overflow:hidden}.dh{flex:none;height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 10px 0 16px;border-bottom:1px solid var(--ln2)}.dt{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.db{flex:1;overflow:auto;padding:14px 16px}.df{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:11px 16px;border-top:1px solid var(--ln2);background:var(--sub)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}.cell{display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 6px;border:1px solid var(--ln);border-radius:10px;cursor:pointer}.cell:hover{background:var(--hv);border-color:#D8D8D8}.cell.sel{border-color:var(--ac);background:var(--acs);box-shadow:inset 0 0 0 1px var(--ac)}.cell img{width:32px;height:32px}.cell span{font-size:11px;color:var(--t2);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lnk{display:flex;align-items:center;gap:11px;padding:7px 10px;border:1px solid transparent;border-radius:7px;cursor:pointer}.lnk:hover{background:var(--hv)}.lnk.sel{background:var(--sel);border-color:var(--ac)}.lnk img{width:24px;height:24px;flex:none}.lnk .m{min-width:0;flex:1}.lnk .l1{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lnk .l2{font-size:11px;color:var(--t3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lvl{flex:1;min-width:0;display:flex;align-items:center;gap:8px;margin-right:auto;font-size:11.5px;color:var(--t2)}.lvl select{flex:1;min-width:0;font-family:var(--mono);font-size:11.5px}.pv{display:flex;align-items:center;gap:16px;padding:6px 0 2px}.pv img{width:64px;height:64px;flex:none}.pv .l1{font-size:12.5px;word-break:break-all}
+.pv .l2{font-size:11px;color:var(--t3);margin-top:3px;font-family:var(--mono);word-break:break-all}.toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,6px);background:#1F1F1F;color:#FFF;font-size:12px;padding:8px 14px;border-radius:7px;opacity:0;pointer-events:none;z-index:60;transition:opacity 120ms,transform 120ms;max-width:78vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.toast.on{opacity:1;transform:translate(-50%,0)}::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-thumb{background:#D2D2D2;border:4px solid var(--sf);border-radius:8px}::-webkit-scrollbar-thumb:hover{background:#BDBDBD}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="i mark" viewBox="0 0 16 16"><path d="M2.5 5.5h11M2.5 10.5h11M6 3.2v4.6M10 8.2v4.6"/></svg>
+    <span>图标快速修改</span>
+  </div>
+  <nav class="crumbs" id="crumbs"></nav>
+  <div class="tools">
+    <button class="iconbtn" id="btnRefresh" title="刷新（F5）"><svg class="i" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13.2 2.6v3.2h-3.2"/></svg></button>
+    <button class="btn" id="btnGoto"><svg class="i" viewBox="0 0 16 16"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h2.4l1.3 1.5h5.3A1.5 1.5 0 0 1 14 7v4.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>跳转到</button>
+    <button class="btn" id="btnLnk"><svg class="i" viewBox="0 0 16 16"><path d="M6.6 9.4l2.8-2.8M6.9 5.2l1-1a2.32 2.32 0 0 1 3.3 3.3l-1 1M9.1 10.8l-1 1a2.32 2.32 0 0 1-3.3-3.3l1-1"/></svg>快捷方式</button>
+  </div>
+</header>
+<div class="pathbar" id="pathbar">此电脑</div>
+<main class="main">
+  <section class="list">
+    <div class="thead"><div class="c">名称</div><div class="ty">类型</div><div class="sz">大小</div></div>
+    <div class="rows" id="rows" tabindex="0"></div>
+  </section>
+  <aside class="panel" id="panel"></aside>
+</main>
+<div class="status"><span id="stCount">0 个项目</span><span class="r" id="stSel"></span></div>
+<div class="mask" id="mask"><div class="dlg">
+  <div class="dh"><div class="dt" id="dlgTitle"></div>
+  <button class="iconbtn" id="dlgClose"><svg class="i" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  <div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div>
+</div></div>
+<div class="toast" id="toast"></div>
+<script>const $ = id => document.getElementById(id);
+const esc = s => { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML };
+const ic = (p, dir, sz, v) => `/icon?path=${encodeURIComponent(p)}${dir ? '&folder=1' : ''}&size=${sz}&v=${v || 0}`;
+const dead = el => el.classList.add('dead');
+const SZ = ['B', 'KB', 'MB', 'GB', 'TB'];
+const fmt = n => { if (!n || n < 0) return ''; let i = 0, v = n; while (v >= 1024 && i < 4) { v /= 1024; i++ } return (i ? (v >= 100 ? Math.round(v) : v.toFixed(1)) : Math.round(v)) + ' ' + SZ[i] };
+const P = {
+  folder: 'M2 5.5A1.5 1.5 0 0 1 3.5 4h2.4l1.3 1.5h5.3A1.5 1.5 0 0 1 14 7v4.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z',
+  image: 'M2 4.5h12v7H2zM2 9.6l3.2-2.6 2.6 2.1 2.1-1.6L14 9.8',
+  search: 'M7.2 3a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.4 10.4L13.5 13.5',
+  link: 'M6.6 9.4l2.8-2.8M6.9 5.2l1-1a2.32 2.32 0 0 1 3.3 3.3l-1 1M9.1 10.8l-1 1a2.32 2.32 0 0 1-3.3-3.3l1-1',
+  trash: 'M3.5 5h9M6.2 5V3.6h3.6V5M5 5l.5 7.6h5L11 5',
+  chev: 'M6.5 3.6L10 8l-3.5 4.4'
+};
+const svg = n => `<svg class="i" viewBox="0 0 16 16"><path d="${P[n] || ''}"/></svg>`;
+const TYPES = { 2: '可移动磁盘', 3: '本地磁盘', 4: '网络驱动器', 5: '光驱', 1: '未就绪' };
+const kind = it => it.kind === 'drive' ? (TYPES[it.dtype] || '本地磁盘')
+  : it.is_dir ? '文件夹' : it.ext === 'exe' ? '应用程序' : it.ext ? it.ext.toUpperCase() + ' 文件' : '文件';
+let cur = '', items = [], sel = -1, toastT = null;
+function say(msg) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2200);
+}
+function parts(p) {
+  const s = String(p || '').replace(/[\\/]+$/, '');
+  return s ? s.split(/[\\/]/).filter(Boolean) : [];
+}
+const join = a => { const s = a.join('\\'); return a.length === 1 && s.length === 2 ? s + '\\' : s };
+function crumbs() {
+  const c = $('crumbs'), ps = parts(cur);
+  c.innerHTML = '';
+  const mk = (txt, target, isCur) => {
+    const el = document.createElement(isCur ? 'span' : 'a');
+    el.textContent = txt;
+    el.className = isCur ? 'cur' : '';
+    if (isCur) return el;
+    el.href = '#'; el.onclick = e => { e.preventDefault(); go(target) };
+    return el;
+  };
+  c.appendChild(mk('此电脑', '', !ps.length));
+  ps.forEach((n, i) => {
+    const sep = document.createElement('span');
+    sep.className = 'sep'; sep.innerHTML = svg('chev');
+    c.appendChild(sep);
+    c.appendChild(mk(n, join(ps.slice(0, i + 1)), i === ps.length - 1));
+  });
+  const pb = $('pathbar');
+  pb.style.display = cur ? 'flex' : 'none';
+  pb.textContent = pb.title = cur;
+}
+function status() {
+  $('stCount').textContent = items.length + ' 个项目';
+  const it = sel >= 0 ? items[sel] : null;
+  $('stSel').textContent = it ? [it.display || it.name, kind(it), it.is_dir ? '' : fmt(it.size)].filter(Boolean).join(' · ')
+    : (cur ? '' : '选择盘符开始');
+}
+function rows() {
+  const box = $('rows');
+  if (!items.length) { box.innerHTML = '<div class="empty">这里没有内容</div>'; status(); return }
+  box.innerHTML = items.map((it, i) => {
+    let name = it.display || it.name, sub = '';
+    if (it.kind === 'drive') {
+      name = (it.label || '本地磁盘') + ` (${it.letter})`;
+      if (it.total) sub = `可用 ${fmt(it.free)}，共 ${fmt(it.total)}`;
+    } else if (it.is_dir && it.display && it.display !== it.name) sub = '真实名 ' + it.name;
+    return `<div class="row" data-i="${i}"> <div class="c"><span class="ico"><img src="${it.d ? 'data:image/png;base64,' + it.d : ic(it.path, it.is_dir, 16, it.ver)}" onerror="dead(this)" alt=""></span> <span class="nm"><span class="n1">${esc(name)}${it.has_ini ? '<span class="pill">已修改</span>' : ''}</span> ${sub ? `<span class="n2">${esc(sub)}</span>` : ''}</span></div> <div class="ty">${esc(kind(it))}</div> <div class="sz">${it.is_dir ? '' : esc(fmt(it.size))}</div></div>`;
+  }).join('');
+  status();
+}
+async function go(path) {
+  cur = path || ''; sel = -1;
+  crumbs(); $('rows').innerHTML = '<div class="empty">加载中</div>';
+  let j;
+  try {
+    j = await (await fetch('/api/browse?path=' + encodeURIComponent(cur), { cache: 'no-store' })).json();
+  } catch (e) {
+    $('rows').innerHTML = '<div class="empty">连不上本地服务，脚本可能已退出</div>';
+    items = []; status(); detail(); return;
+  }
+  items = j.items || [];
+  if (!j.ok) {
+    $('rows').innerHTML = `<div class="empty">${esc(j.msg || '打不开这个位置')}</div>`;
+    status(); detail(); return;
+  }
+  rows(); detail();
+}
+function pick(i) {
+  sel = i;
+  document.querySelectorAll('#rows .row').forEach(r => r.classList.toggle('sel', +r.dataset.i === i));
+  detail(); status();
+}
+const now = () => (sel >= 0 ? items[sel] : null);
+function detail() {
+  const p = $('panel'), it = now();
+  if (!it) {
+    p.innerHTML = `<div class="ph"><div><div class="nm">未选择</div> <div class="mt">单击左侧条目查看详情与操作</div></div></div> <div class="acts flat"><div class="cap">快捷键</div> <div class="mt" style="color:var(--t3);line-height:1.95">双击 / Enter 进入目录<br>Backspace 返回上级<br>F5 刷新列表</div></div>`;
+    return;
+  }
+  const dir = it.is_dir;
+  let src = '<dd>系统默认图标</dd>';
+  if (it.icon) {
+    const sp = String(it.icon).split('\\'), nm = sp.pop() || it.icon;
+    src = `<dd class="m">${esc(nm)}<div class="dim">${esc(sp.join('\\') + '\\')}</div></dd>`;
+  }
+  const acts = dir
+    ? `<div><button class="btn w" data-a="enter">${svg('folder')}进入此文件夹</button></div> <div class="pair"><button class="btn" data-a="pick">${svg('image')}更换图标</button> <button class="btn" data-a="scan">${svg('search')}扫描子目录</button></div> <div class="hr"></div> <div><div class="cap" style="margin-bottom:6px">显示名</div><div class="pair"> <input id="nameInput" placeholder="留空恢复原名" value="${esc(it.display || '')}"> <button class="btn primary" data-a="name">应用</button></div></div> <div class="hr"></div> <button class="btn w" data-a="lnk">${svg('link')}从快捷方式取图标</button> ${it.has_ini ? `<button class="btn w ghost" data-a="reset">${svg('trash')}清除自定义</button>` : ''}`
+    : `<button class="btn w" data-a="find">在资源管理器中定位</button>`;
+  p.innerHTML = `<div class="ph"><img src="${ic(it.path, dir, 44, it.ver)}" onerror="dead(this)" alt=""> <div style="min-width:0"><div class="nm">${esc(it.display || it.name)}${it.has_ini ? '<span class="pill">已修改</span>' : ''}</div> <div class="mt">${esc(kind(it))}</div><div class="mt p">${esc(it.path)}</div></div></div> <dl class="fields"><dt>真实名称</dt><dd>${esc(it.name)}</dd> <dt>显示名</dt><dd>${it.display ? esc(it.display) : '与真实名称一致'}</dd> <dt>当前图标</dt>${src}</dl> <div class="acts">${acts}</div>`;
+  p.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, it));
+}
+const post = async (u, b) => {
+  try {
+    return await (await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) })).json();
+  } catch (e) { return { ok: false, msg: '请求失败' } }
+};
+async function reload(keep) {
+  const want = keep || cur;
+  await go(cur);
+  const i = items.findIndex(x => x.path === want);
+  if (i >= 0) pick(i);
+}
+async function act(a, it) {
+  if (a === 'enter') return go(it.path);
+  if (a === 'find') return post('/api/open', { path: it.path });
+  if (a === 'reset') {
+    const r = await post('/api/reset', { folder: it.path });
+    say(r.ok ? '已清除自定义' : '失败'); if (r.ok) reload(it.path); return;
+  }
+  if (a === 'name') {
+    const v = ($('nameInput') || {}).value || '', r = await post('/api/set_display', { folder: it.path, display: v.trim() });
+    say(r.ok ? (v.trim() ? '显示名已更新' : '已恢复原名') : '失败：' + (r.msg || ''));
+    if (r.ok) reload(it.path); return;
+  }
+  if (a === 'pick') {
+    const j = await (await fetch('/api/pick_icon_file')).json();
+    if (!j.path) return;
+    dlg('更换图标 · ' + it.name, `<div class="pv"><img src="${ic(j.path, false, 64, 0)}" onerror="dead(this)" alt=""> <div><div class="l1">${esc(j.path.split('\\').pop())}</div><div class="l2">${esc(j.path)}</div></div></div>`,
+      '<button class="btn" data-x>取消</button><button class="btn primary" id="okIcon">应用</button>');
+    $('okIcon').onclick = async () => {
+      const r = await post('/api/set_icon', { folder: it.path, icon: j.path });
+      close(); say(r.ok ? '已应用图标' : '失败：' + (r.msg || ''));
+      if (r.ok) reload(it.path);
+    };
+    return;
+  }
+  if (a === 'scan') return scan(it);
+  if (a === 'lnk') return shortcuts(it.path);
+}
+function dlg(title, body, foot) {
+  $('dlgTitle').textContent = title;
+  $('dlgBody').innerHTML = body;
+  $('dlgFoot').innerHTML = foot || '';
+  $('dlgFoot').querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+  $('mask').classList.add('on');
+}
+const body = h => $('dlgBody').innerHTML = h;
+const foot = h => { $('dlgFoot').innerHTML = h; $('dlgFoot').querySelectorAll('[data-x]').forEach(b => b.onclick = close) };
+const close = () => $('mask').classList.remove('on');
+const mark = (sel, list) => document.querySelectorAll(sel).forEach(e => e.classList.toggle('sel', list.indexOf(e) >= 0));
+async function scan(it) {
+  dlg('扫描子目录 · ' + it.name, '<div class="empty">正在扫描…</div>', '<button class="btn" data-x>取消</button>');
+  const list = await (await fetch('/api/search_icons?folder=' + encodeURIComponent(it.path))).json();
+  if (!list.length) return body('<div class="empty">该目录及子目录中没有可提取图标的文件</div>');
+  body('<div class="grid">' + list.map((f, i) =>
+    `<div class="cell" data-i="${i}" title="${esc(f.rel || f.abs)}"><img src="${ic(f.abs, false, 32, 0)}" onerror="dead(this)" alt=""> <span>${esc(f.name)}</span></div>`).join('') + '</div>');
+  foot('<button class="btn" data-x>取消</button><button class="btn primary" id="okScan" disabled>应用到当前文件夹</button>');
+  let curSel = -1;
+  $('dlgBody').querySelectorAll('.cell').forEach(el => el.onclick = () => {
+    curSel = +el.dataset.i;
+    mark('#dlgBody .cell', [el]);
+    $('okScan').disabled = false;
+  });
+  $('okScan').onclick = async () => {
+    const r = await post('/api/set_icon', { folder: it.path, icon: list[curSel].abs });
+    close(); say(r.ok ? '已应用图标' : '失败：' + (r.msg || ''));
+    if (r.ok) reload(it.path);
+  };
+}
+async function shortcuts(pre) {
+  dlg('从快捷方式取图标', '<div class="empty">正在读取快捷方式…</div>', '<button class="btn" data-x>取消</button>');
+  const list = await (await fetch('/api/shortcuts')).json();
+  if (!list.length) return body('<div class="empty">没有找到可用的快捷方式</div>');
+  body(list.map((s, i) => `<div class="lnk" data-i="${i}"><img src="${ic(s.target, false, 24, 0)}" onerror="dead(this)" alt=""> <div class="m"><div class="l1">${esc(s.name)}</div><div class="l2">${esc(s.target)}</div></div></div>`).join(''));
+  foot(`<div class="lvl">套用到<select id="lvl"></select></div> <button class="btn" data-x>取消</button><button class="btn primary" id="okLnk" disabled>应用</button>`);
+  let curSel = -1;
+  $('dlgBody').querySelectorAll('.lnk').forEach(el => el.onclick = () => {
+    curSel = +el.dataset.i;
+    mark('#dlgBody .lnk', [el]);
+    $('lvl').innerHTML = list[curSel].ancestors.map(a => `<option>${esc(a)}</option>`).join('');
+    if (pre) {
+      const i = list[curSel].ancestors.findIndex(a => a.toLowerCase() === pre.toLowerCase());
+      if (i >= 0) $('lvl').selectedIndex = i;
+    }
+    $('okLnk').disabled = false;
+  });
+  $('okLnk').onclick = async () => {
+    const target = $('lvl').value;
+    const r = await post('/api/set_icon', { folder: target, icon: list[curSel].target });
+    close(); say(r.ok ? '已套用到 ' + target : '失败：' + (r.msg || ''));
+    if (r.ok) reload(target);
+  };
+}
+function up() {
+  const ps = parts(cur);
+  go(ps.length <= 1 ? '' : join(ps.slice(0, -1)));
+}
+$('rows').addEventListener('click', e => {
+  const r = e.target.closest('.row');
+  if (r) pick(+r.dataset.i);
+});
+$('rows').addEventListener('dblclick', e => {
+  const r = e.target.closest('.row'), it = r && items[+r.dataset.i];
+  if (!it) return;
+  it.is_dir ? go(it.path) : post('/api/open', { path: it.path });
+});
+$('mask').addEventListener('click', e => { if (e.target === $('mask')) close() });
+$('dlgClose').onclick = close;
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toUpperCase();
+  if (e.key === 'Escape') return close();
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || $('mask').classList.contains('on')) return;
+  if (e.key === 'F5') { e.preventDefault(); return reload() }
+  if (e.key === 'Backspace') { e.preventDefault(); return up() }
+  if (e.key === 'Enter') {
+    const it = now();
+    if (!it) return;
+    return it.is_dir ? go(it.path) : post('/api/open', { path: it.path });
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  if (!items.length) return;
+  e.preventDefault();
+  const n = Math.min(Math.max(sel + (e.key === 'ArrowDown' ? 1 : -1), 0), items.length - 1);
+  pick(n);
+  const el = document.querySelector(`#rows .row[data-i="${n}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+});
+$('btnRefresh').onclick = () => reload();
+$('btnGoto').onclick = async () => {
+  const j = await (await fetch('/api/pick_folder')).json();
+  if (j.path) go(j.path);
+};
+$('btnLnk').onclick = () => shortcuts(cur.length > 3 ? cur : '');
+go(new URLSearchParams(location.search).get('start') || '');
+</script>
+</body>
+</html>'''
+
+def selftest():
+    """--selftest：不占端口、不提权，直接跑一遍后端接口，供 CI 冒烟"""
+    c = app.test_client()
+    ok = True
+
+    def check(name, cond, extra=''):
+        nonlocal ok
+        print(('  PASS  ' if cond else '  FAIL  ') + name, extra)
+        ok = ok and bool(cond)
+
+    r = c.get('/api/drives')
+    check('/api/drives', r.status_code == 200 and r.get_json(), r.get_json())
+    r = c.get('/api/browse')
+    j = r.get_json() or {}
+    check('/api/browse 根', r.status_code == 200 and j.get('ok') and len(j['items']) >= 1, f"{len(j.get('items', []))} 个盘符")
+    r = c.get('/')
+    check('/ 首页', r.status_code == 200 and b'<html' in r.data.lower(), f'{len(r.data)} 字节')
+    r = c.get('/icon?path=C:\\&folder=1&size=16')
+    check('/icon 盘符', r.status_code == 200 and r.data[:4] == b'\x89PNG', f'{len(r.data)} 字节')
+    r = c.get('/api/shortcuts')
+    check('/api/shortcuts', r.status_code == 200, f'{len(r.get_json() or [])} 条')
+    print('\nSELFTEST', 'OK' if ok else 'FAILED')
+    return 0 if ok else 1
 
 def main():
-    # 检查权限并自动提升
-    if not is_admin():
-        # 直接以管理员身份重新启动，不显示弹窗
-        run_as_admin()
-    
-    root = tk.Tk()
-    app = FolderIconChanger(root)
-    
-    # 窗口关闭时的处理
-    def on_closing():
-        app.stop_search()
-        root.destroy()
-    
-    root.protocol("WM_DELETE_WINDOW", on_closing)
-    root.mainloop()
+    if getattr(sys, 'frozen', False):
+        try:
+            K32.SetConsoleOutputCP(65001)
+            K32.SetConsoleCP(65001)
+            sys.stdout.reconfigure(encoding='utf-8')
+            sys.stderr.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+    if '--selftest' in sys.argv:
+        return sys.exit(selftest())
+    need_admin()
+    try:
+        K32.SetConsoleTitleW(f'图标快速修改 · 127.0.0.1:{PORT} · 关闭窗口即退出')
+    except Exception:
+        pass
+    threading.Thread(target=lambda: (__import__('time').sleep(0.6),
+                                     webbrowser.open(f'http://127.0.0.1:{PORT}/'))[1], daemon=True).start()
+    app.run(host='127.0.0.1', port=PORT, debug=False, use_reloader=False, threaded=True)
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__': main()
